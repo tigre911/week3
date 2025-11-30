@@ -1,0 +1,12 @@
+streamlit
+pandas
+numpy
+requests
+python-dotenv
+matplotlib
+torch
+diffusers
+transformers
+accelerate
+Pillow
+scikit-learn
