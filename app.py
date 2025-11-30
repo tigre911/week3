@@ -97,9 +97,7 @@ def fetch_kamis_data(cls_code, target_date):
 
 
 def get_market_data(target_date):
-    """
-    데이터 수집 및 전처리 (오류 수정됨)
-    """
+    """데이터 수집 및 전처리"""
     wholesale_df = fetch_kamis_data("02", target_date)
     retail_df = fetch_kamis_data("01", target_date)
 
@@ -114,21 +112,15 @@ def get_market_data(target_date):
         w_filtered = wholesale_df[wholesale_df['rank_code'] == '04'].copy()
         r_filtered = retail_df[retail_df['rank_code'] == '04'].copy()
 
-        # 컬럼 선택
         w_cols = ['item_name', 'kind_name', 'unit', 'dpr1', 'dpr3', 'dpr5', 'dpr6']
         r_cols = ['item_name', 'kind_name', 'dpr1']
 
         w_df = w_filtered[w_cols].copy()
         r_df = r_filtered[r_cols].rename(columns={'dpr1': 'retail_price'})
 
-        # 데이터 병합
         merged = pd.merge(w_df, r_df, on=['item_name', 'kind_name'], how='inner')
-
-        # === [수정된 부분] 소매가격을 먼저 숫자로 변환합니다! ===
-        # (이 코드가 필터링보다 먼저 나와야 에러가 안 납니다)
         merged['retail_price'] = merged['retail_price'].apply(clean_price)
 
-        # 과거 데이터 단위 보정 함수
         def normalize_prices(row):
             divider = extract_kg_unit(row['unit'])
             p_now = clean_price(row['dpr1'])
@@ -143,11 +135,8 @@ def get_market_data(target_date):
             return pd.Series([p_now, p_week, p_month, p_year])
 
         merged[['price_now', 'price_week', 'price_month', 'price_year']] = merged.apply(normalize_prices, axis=1)
-
-        # 0원 데이터 제거 (이제 retail_price가 숫자이므로 에러 안 남)
         merged = merged[(merged['price_now'] > 0) & (merged['retail_price'] > 0)]
 
-        # 최종 데이터 정리
         merged['품목'] = merged['item_name']
         merged['품종'] = merged['kind_name']
         merged['단위'] = merged['unit']
@@ -156,7 +145,7 @@ def get_market_data(target_date):
         merged['도매가격(매입)'] = merged['price_now']
         merged['1달전'] = merged['price_month']
         merged['1년전'] = merged['price_year']
-        merged['소매가격(시중)'] = merged['retail_price']  # 이미 변환됨
+        merged['소매가격(시중)'] = merged['retail_price']
 
         merged['가격차이(마진)'] = merged['소매가격(시중)'] - merged['도매가격(매입)']
         merged['마진율(%)'] = merged.apply(
@@ -234,16 +223,17 @@ with st.sidebar:
 
 if menu == "1. 가격 분석 대시보드":
     st.header("📊 농축수산물 가격 비교 & AI 예측")
-    st.write(f"**{search_date.strftime('%Y-%m-%d')}** 기준, 과거 데이터 단위 보정을 통해 정확한 시세 흐름을 분석합니다.")
+    st.write(f"**{search_date.strftime('%Y-%m-%d')}** 기준, 모든 품목의 마진율을 분석합니다.")
 
     if st.button("데이터 분석 시작하기"):
         with st.spinner(f"{search_date} 데이터 수신 및 분석 중..."):
             df = get_market_data(search_date)
 
             if not df.empty:
+                # 1. 전체 데이터 표 (기존 요청대로 유지)
                 df_sorted = df.sort_values(by='마진율(%)', ascending=False)
 
-                st.subheader("📌 품목별 마진 및 과거 시세 비교")
+                st.subheader("📌 품목별 마진 현황 (전체 리스트)")
                 display_cols = ['품목', '품종', '단위', '도매가격(매입)', '소매가격(시중)', '마진율(%)', '1달전', '1년전']
                 st.dataframe(
                     df_sorted[display_cols].style.format("{:,} 원", subset=['도매가격(매입)', '소매가격(시중)', '1달전', '1년전'])
@@ -252,34 +242,51 @@ if menu == "1. 가격 분석 대시보드":
                     use_container_width=True
                 )
 
-                if len(df_sorted) > 0:
-                    top_item = df_sorted.iloc[0]
-                    item_name = top_item['품목']
-                    kind_name = top_item['품종']
+                st.markdown("---")
 
-                    st.success(f"🎉 **이번 주 전략 품목: {item_name} ({kind_name})**")
+                # 2. 상위 5개 전략 품목 및 AI 분석 (탭으로 분리)
+                st.subheader("🏆 이번 주 전략 품목 Top 5 (AI 정밀 분석)")
 
-                    col1, col2, col3 = st.columns(3)
-                    col1.metric("그린푸드 매입가", f"{top_item['도매가격(매입)']:,}원")
-                    col2.metric("시중 평균가", f"{top_item['소매가격(시중)']:,}원")
-                    col3.metric("고객 혜택 (할인폭)", f"{top_item['가격차이(마진)']:,}원 Save!")
+                # 상위 5개 추출
+                top_5_items = df_sorted.head(5)
 
-                    st.markdown("---")
+                # 탭 생성 (품목 이름으로 탭 제목 설정)
+                tabs = st.tabs([f"🥇 {row['품목']}" if i == 0 else f"{i + 1}위 {row['품목']}" for i, row in
+                                enumerate(top_5_items.to_dict('records'))])
 
-                    st.subheader(f"🤖 '{item_name}' 가격 추세 분석 (AI)")
-                    trend_result = predict_trend_smart(top_item)
+                # 각 탭에 내용 채우기
+                for i, tab in enumerate(tabs):
+                    with tab:
+                        # 현재 순위의 데이터 가져오기
+                        row = top_5_items.iloc[i]
+                        item_name = row['품목']
+                        kind_name = row['품종']
 
-                    col_a, col_b = st.columns([2, 1])
-                    with col_a:
-                        st.info(f"AI 분석 결과: **{trend_result}**")
-                        st.caption("※ 단기(1주), 중기(1개월) 시세 흐름을 종합 판단")
-                    with col_b:
-                        chart_data = pd.DataFrame({
-                            '시기': ['1년 전', '1달 전', '1주일 전', '오늘'],
-                            '가격': [top_item['1년전'], top_item['1달전'], top_item['price_week'], top_item['도매가격(매입)']]
-                        })
-                        chart_data = chart_data[chart_data['가격'] > 0]
-                        st.line_chart(chart_data.set_index('시기'))
+                        # 내용 표시
+                        st.markdown(f"### {i + 1}위: **{item_name}** ({kind_name})")
+
+                        col1, col2, col3 = st.columns(3)
+                        col1.metric("그린푸드 매입가", f"{row['도매가격(매입)']:,}원")
+                        col2.metric("시중 평균가", f"{row['소매가격(시중)']:,}원")
+                        col3.metric("예상 마진", f"{row['가격차이(마진)']:,}원 ({row['마진율(%)']}%)")
+
+                        # AI 분석 및 차트
+                        trend_result = predict_trend_smart(row)
+
+                        col_a, col_b = st.columns([1, 2])
+                        with col_a:
+                            st.info(f"🤖 AI 예측: **{trend_result}**")
+                            st.write("- 1주 전 대비 추세와 1개월 전 대비 추세를 종합하여 판단했습니다.")
+
+                        with col_b:
+                            # 차트 데이터 준비
+                            chart_data = pd.DataFrame({
+                                '시기': ['1년 전', '1달 전', '1주일 전', '오늘'],
+                                '가격': [row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)']]
+                            })
+                            # 데이터가 있는(0보다 큰) 경우만 차트에 표시
+                            chart_data = chart_data[chart_data['가격'] > 0]
+                            st.line_chart(chart_data.set_index('시기'))
 
             else:
                 st.error("데이터를 불러올 수 없습니다.")
