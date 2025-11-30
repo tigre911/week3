@@ -12,6 +12,9 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager, rc
 from datetime import datetime, timedelta
 
+# [NEW] 머신러닝 라이브러리 추가
+from sklearn.linear_model import LinearRegression
+
 # 1. 환경 설정 로드
 load_dotenv()
 
@@ -38,7 +41,6 @@ plt.rcParams['axes.unicode_minus'] = False
 # === 기능 함수들 ===
 
 def clean_price(price_str):
-    """가격 문자열을 숫자로 변환"""
     try:
         if not price_str or str(price_str).strip() in ['-', '']:
             return 0
@@ -48,7 +50,6 @@ def clean_price(price_str):
 
 
 def extract_kg_unit(unit_str):
-    """단위 문자열에서 kg 수치 추출"""
     try:
         unit_str = str(unit_str).lower().replace(' ', '').replace(',', '')
         if 'kg' in unit_str:
@@ -64,7 +65,6 @@ def extract_kg_unit(unit_str):
 
 
 def fetch_kamis_data(cls_code, target_date):
-    """API 호출 함수"""
     api_key = os.getenv("KAMIS_CERT_KEY")
     api_id = os.getenv("KAMIS_CERT_ID")
     reg_day = target_date.strftime("%Y-%m-%d")
@@ -97,7 +97,6 @@ def fetch_kamis_data(cls_code, target_date):
 
 
 def get_market_data(target_date):
-    """데이터 수집 및 전처리"""
     wholesale_df = fetch_kamis_data("02", target_date)
     retail_df = fetch_kamis_data("01", target_date)
 
@@ -108,7 +107,6 @@ def get_market_data(target_date):
         wholesale_df.columns = [c.lower() for c in wholesale_df.columns]
         retail_df.columns = [c.lower() for c in retail_df.columns]
 
-        # 상품(04) 등급 필터링
         w_filtered = wholesale_df[wholesale_df['rank_code'] == '04'].copy()
         r_filtered = retail_df[retail_df['rank_code'] == '04'].copy()
 
@@ -166,31 +164,57 @@ def get_market_data(target_date):
         return pd.DataFrame()
 
 
-def predict_trend_smart(row):
-    """AI 예측 로직"""
+# [핵심] 머신러닝 예측 함수 (Day 11 LinearRegression 활용)
+def predict_future_price(row):
+    """
+    과거 데이터(1년전, 1달전, 1주전, 오늘)를 사용해 선형 회귀 모델을 학습시키고,
+    7일 후(다음 주)의 가격을 예측합니다.
+    """
     try:
-        now = row['도매가격(매입)']
-        week = row['price_week']
-        month = row['1달전']
+        # 1. 학습 데이터 준비 (X: 시간, y: 가격)
+        # 시간은 '오늘(0)'을 기준으로 상대적인 날짜로 변환
+        # 1년전(-365), 1달전(-30), 1주전(-7), 오늘(0)
+        X = np.array([[-365], [-30], [-7], [0]])
+        y = np.array([row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)']])
 
-        if now == 0 or week == 0:
-            return "분석 불가 ❓"
+        # 가격이 0인 데이터(결측치)는 제외하고 학습
+        valid_idx = y > 0
+        if np.sum(valid_idx) < 2:  # 유효한 데이터 점이 2개 미만이면 직선을 못 그음
+            return "분석 불가 ❓", 0
 
-        short_trend = now - week
-        mid_trend = now - month if month > 0 else 0
+        X_train = X[valid_idx].reshape(-1, 1)
+        y_train = y[valid_idx]
 
-        if short_trend > 0 and mid_trend > 0:
-            return "🔥 강력 상승 (서둘러 확보!)"
-        elif short_trend > 0 and mid_trend < 0:
-            return "📈 반등 시작 (바닥 찍고 상승 중)"
-        elif short_trend < 0 and mid_trend > 0:
-            return "📉 조정 중 (상승세 꺾임)"
-        elif short_trend < 0 and mid_trend < 0:
-            return "❄️ 하락세 (당분간 관망)"
+        # 2. 모델 생성 및 학습 (Linear Regression)
+        model = LinearRegression()
+        model.fit(X_train, y_train)
+
+        # 3. 미래 예측 (7일 후 = +7)
+        future_day = np.array([[7]])
+        predicted_price = model.predict(future_day)[0]
+
+        # 4. 결과 해석
+        current_price = row['도매가격(매입)']
+        diff = predicted_price - current_price
+
+        # 기울기(coefficient)를 보면 추세를 알 수 있음
+        slope = model.coef_[0]
+
+        if slope > 5:  # 기울기가 가파르게 상승
+            msg = f"🔥 급등 예상 (+{int(diff):,}원)"
+        elif slope > 0:
+            msg = f"📈 완만 상승 (+{int(diff):,}원)"
+        elif slope < -5:
+            msg = f"❄️ 급락 예상 ({int(diff):,}원)"
+        elif slope < 0:
+            msg = f"📉 완만 하락 ({int(diff):,}원)"
         else:
-            return "➖ 보합 (변동 적음)"
-    except:
-        return "분석 불가 ❓"
+            msg = "➖ 보합 유지"
+
+        return msg, int(predicted_price)
+
+    except Exception as e:
+        return "분석 오류 ⚠️", 0
 
 
 def generate_heendy_image(item_name):
@@ -222,15 +246,15 @@ with st.sidebar:
         st.error("❌ .env 파일 확인 필요")
 
 if menu == "1. 가격 분석 대시보드":
-    st.header("📊 농축수산물 가격 비교 & AI 예측")
-    st.write(f"**{search_date.strftime('%Y-%m-%d')}** 기준, 모든 품목의 마진율을 분석합니다.")
+    st.header("📊 농축수산물 가격 비교 & 머신러닝 예측")
+    st.write(f"**{search_date.strftime('%Y-%m-%d')}** 기준, 과거 데이터를 기반으로 **선형 회귀(Linear Regression)** 모델이 미래 가격을 예측합니다.")
 
     if st.button("데이터 분석 시작하기"):
-        with st.spinner(f"{search_date} 데이터 수신 및 분석 중..."):
+        with st.spinner(f"{search_date} 데이터 수신 및 머신러닝 분석 중..."):
             df = get_market_data(search_date)
 
             if not df.empty:
-                # 1. 전체 데이터 표 (기존 요청대로 유지)
+                # 1. 전체 데이터 표
                 df_sorted = df.sort_values(by='마진율(%)', ascending=False)
 
                 st.subheader("📌 품목별 마진 현황 (전체 리스트)")
@@ -244,25 +268,18 @@ if menu == "1. 가격 분석 대시보드":
 
                 st.markdown("---")
 
-                # 2. 상위 5개 전략 품목 및 AI 분석 (탭으로 분리)
+                # 2. Top 5 탭 구성
                 st.subheader("🏆 이번 주 전략 품목 Top 5 (AI 정밀 분석)")
-
-                # 상위 5개 추출
                 top_5_items = df_sorted.head(5)
-
-                # 탭 생성 (품목 이름으로 탭 제목 설정)
                 tabs = st.tabs([f"🥇 {row['품목']}" if i == 0 else f"{i + 1}위 {row['품목']}" for i, row in
                                 enumerate(top_5_items.to_dict('records'))])
 
-                # 각 탭에 내용 채우기
                 for i, tab in enumerate(tabs):
                     with tab:
-                        # 현재 순위의 데이터 가져오기
                         row = top_5_items.iloc[i]
                         item_name = row['품목']
                         kind_name = row['품종']
 
-                        # 내용 표시
                         st.markdown(f"### {i + 1}위: **{item_name}** ({kind_name})")
 
                         col1, col2, col3 = st.columns(3)
@@ -270,23 +287,30 @@ if menu == "1. 가격 분석 대시보드":
                         col2.metric("시중 평균가", f"{row['소매가격(시중)']:,}원")
                         col3.metric("예상 마진", f"{row['가격차이(마진)']:,}원 ({row['마진율(%)']}%)")
 
-                        # AI 분석 및 차트
-                        trend_result = predict_trend_smart(row)
+                        st.markdown("---")
+
+                        # [AI 예측 실행]
+                        msg, pred_price = predict_future_price(row)
 
                         col_a, col_b = st.columns([1, 2])
                         with col_a:
-                            st.info(f"🤖 AI 예측: **{trend_result}**")
-                            st.write("- 1주 전 대비 추세와 1개월 전 대비 추세를 종합하여 판단했습니다.")
+                            st.info(f"🤖 AI 예측 (7일 후): **{msg}**")
+                            st.write(f"예상 가격: **약 {pred_price:,}원**")
+                            st.caption("Linear Regression 모델 적용")
 
                         with col_b:
-                            # 차트 데이터 준비
-                            chart_data = pd.DataFrame({
-                                '시기': ['1년 전', '1달 전', '1주일 전', '오늘'],
-                                '가격': [row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)']]
+                            # 차트 데이터 (예측값 포함!)
+                            chart_df = pd.DataFrame({
+                                'Date Point': [-365, -30, -7, 0, 7],
+                                'Label': ['1년 전', '1달 전', '1주일 전', '오늘', '7일 후(예측)'],
+                                'Price': [row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)'], pred_price]
                             })
-                            # 데이터가 있는(0보다 큰) 경우만 차트에 표시
-                            chart_data = chart_data[chart_data['가격'] > 0]
-                            st.line_chart(chart_data.set_index('시기'))
+                            # 0원 제외
+                            chart_df = chart_df[chart_df['Price'] > 0]
+
+                            st.line_chart(
+                                chart_df.set_index('Label')['Price']
+                            )
 
             else:
                 st.error("데이터를 불러올 수 없습니다.")
