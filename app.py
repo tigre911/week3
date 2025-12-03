@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager, rc
 from datetime import datetime, timedelta
 
-# [NEW] 머신러닝 라이브러리 추가
+# [NEW] 머신러닝 라이브러리
 from sklearn.linear_model import LinearRegression
 
 # 1. 환경 설정 로드
@@ -20,7 +20,7 @@ load_dotenv()
 
 # 2. 페이지 기본 설정
 st.set_page_config(
-    page_title="현대백화점 x 그린푸드: 물가안정",
+    page_title="현대백화점 x 그린푸드",
     page_icon="🛒",
     layout="wide"
 )
@@ -164,43 +164,34 @@ def get_market_data(target_date):
         return pd.DataFrame()
 
 
-# [핵심] 머신러닝 예측 함수 (Day 11 LinearRegression 활용)
+# [머신러닝 예측 함수]
 def predict_future_price(row):
-    """
-    과거 데이터(1년전, 1달전, 1주전, 오늘)를 사용해 선형 회귀 모델을 학습시키고,
-    7일 후(다음 주)의 가격을 예측합니다.
-    """
     try:
-        # 1. 학습 데이터 준비 (X: 시간, y: 가격)
-        # 시간은 '오늘(0)'을 기준으로 상대적인 날짜로 변환
-        # 1년전(-365), 1달전(-30), 1주전(-7), 오늘(0)
+        # X: 시간 (D-Day 기준), y: 가격
         X = np.array([[-365], [-30], [-7], [0]])
         y = np.array([row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)']])
 
-        # 가격이 0인 데이터(결측치)는 제외하고 학습
         valid_idx = y > 0
-        if np.sum(valid_idx) < 2:  # 유효한 데이터 점이 2개 미만이면 직선을 못 그음
+        if np.sum(valid_idx) < 2:
             return "분석 불가 ❓", 0
 
         X_train = X[valid_idx].reshape(-1, 1)
         y_train = y[valid_idx]
 
-        # 2. 모델 생성 및 학습 (Linear Regression)
+        # 모델 학습
         model = LinearRegression()
         model.fit(X_train, y_train)
 
-        # 3. 미래 예측 (7일 후 = +7)
+        # 미래 예측 (+7일)
         future_day = np.array([[7]])
         predicted_price = model.predict(future_day)[0]
 
-        # 4. 결과 해석
         current_price = row['도매가격(매입)']
         diff = predicted_price - current_price
 
-        # 기울기(coefficient)를 보면 추세를 알 수 있음
         slope = model.coef_[0]
 
-        if slope > 5:  # 기울기가 가파르게 상승
+        if slope > 5:
             msg = f"🔥 급등 예상 (+{int(diff):,}원)"
         elif slope > 0:
             msg = f"📈 완만 상승 (+{int(diff):,}원)"
@@ -232,21 +223,21 @@ def generate_heendy_image(item_name):
 # === 화면 구성 ===
 
 with st.sidebar:
-    st.title("🚀 물가안정 프로젝트")
-    st.markdown("**현대그린푸드 X 현대백화점**")
+    st.title("3주차 미니 프로젝트")
+    st.markdown("**현대그린푸드 X 현대식품관**")
     menu = st.radio("메뉴를 선택하세요", ["1. 가격 분석 대시보드", "2. AI 홍보물 생성"])
     st.markdown("---")
-    st.subheader("📅 조회 날짜 설정")
+    st.subheader("조회 날짜 설정")
     search_date = st.date_input("분석할 날짜를 선택하세요", value=datetime.now(), max_value=datetime.now())
     st.caption("※ 주말/공휴일은 데이터가 없을 수 있습니다.")
     st.markdown("---")
     if os.getenv("KAMIS_CERT_KEY"):
-        st.success("🔑 API Key 로드 완료")
+        st.success("API Key 로드 완료")
     else:
-        st.error("❌ .env 파일 확인 필요")
+        st.error(".env 파일 확인 필요")
 
 if menu == "1. 가격 분석 대시보드":
-    st.header("📊 농축수산물 가격 비교 & 머신러닝 예측")
+    st.header("농축수산물 가격 비교 & 머신러닝 예측")
     st.write(f"**{search_date.strftime('%Y-%m-%d')}** 기준, 과거 데이터를 기반으로 **선형 회귀(Linear Regression)** 모델이 미래 가격을 예측합니다.")
 
     if st.button("데이터 분석 시작하기"):
@@ -299,17 +290,18 @@ if menu == "1. 가격 분석 대시보드":
                             st.caption("Linear Regression 모델 적용")
 
                         with col_b:
-                            # 차트 데이터 (예측값 포함!)
+                            # [수정됨] 차트 X축을 숫자로 설정하여 순서 문제 해결!
                             chart_df = pd.DataFrame({
-                                'Date Point': [-365, -30, -7, 0, 7],
+                                'D-Day': [-365, -30, -7, 0, 7],  # 숫자 인덱스 사용
                                 'Label': ['1년 전', '1달 전', '1주일 전', '오늘', '7일 후(예측)'],
                                 'Price': [row['1년전'], row['1달전'], row['price_week'], row['도매가격(매입)'], pred_price]
                             })
                             # 0원 제외
                             chart_df = chart_df[chart_df['Price'] > 0]
 
+                            # 숫자인 'D-Day'를 인덱스로 사용하여 그래프 그림
                             st.line_chart(
-                                chart_df.set_index('Label')['Price']
+                                chart_df.set_index('D-Day')['Price']
                             )
 
             else:
