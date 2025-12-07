@@ -13,22 +13,18 @@ from matplotlib import font_manager, rc
 from datetime import datetime, timedelta
 import altair as alt
 
-# 머신러닝 & 딥러닝 라이브러리
 from sklearn.linear_model import LinearRegression
 import torch
 from diffusers import StableDiffusionPipeline
 
-# 1. 환경 설정 로드
 load_dotenv()
 
-# 2. 페이지 기본 설정
 st.set_page_config(
     page_title="현대백화점 x 그린푸드",
     page_icon="🛒",
     layout="wide"
 )
 
-# 3. 한글 폰트 & 차트 설정
 if platform.system() == 'Darwin':
     rc('font', family='AppleGothic')
 elif platform.system() == 'Windows':
@@ -39,16 +35,13 @@ elif platform.system() == 'Windows':
 plt.rcParams['axes.unicode_minus'] = False
 
 
-# === [NEW] 딥러닝 모델 로드 함수 (캐싱 사용) ===
-# === [수정된 함수] 딥러닝 모델 로드 (안전장치 추가) ===
 @st.cache_resource
 def load_diffusion_model():
-    """
-    Stable Diffusion 모델을 메모리에 로드합니다.
-    """
     model_id = "runwayml/stable-diffusion-v1-5"
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
+    if device == "cpu":
+        st.warning("⚠️ GPU가 감지되지 않아 CPU 모드로 실행합니다. 이미지 생성 속도가 느릴 수 있습니다.")
     try:
         if device == "cuda":
             pipe = StableDiffusionPipeline.from_pretrained(
@@ -58,35 +51,26 @@ def load_diffusion_model():
             pipe = StableDiffusionPipeline.from_pretrained(model_id)
 
         pipe = pipe.to(device)
-
-        # === LoRA 로드 시도 ===
-        # (파일 이름을 확인해서 정확히 적어주세요!)
-        # 윈도우 절대 경로 사용 예시
         lora_path = "./models/pytorch_lora_weights.safetensors"
-
         if os.path.exists(lora_path):
             try:
                 pipe.load_lora_weights(lora_path)
-                print(f"✅ LoRA 로드 성공: {lora_path}")
+                print(f"LoRA 로드 성공: {lora_path}")
             except Exception as e:
-                print(f"⚠️ LoRA 로드 실패 (손상된 파일일 수 있음): {e}")
+                print(f"oRA 로드 실패 (파일 손상 등): {e}")
         else:
-            print(f"ℹ️ LoRA 파일이 없습니다 ({lora_path}). 기본 모델을 사용합니다.")
-            # 파일이 없어도 에러를 내지 않고 pipe를 반환합니다!
-
+            print(f"LoRA 파일이 없습니다 ({lora_path}). 기본 모델을 사용합니다.")
         return pipe
 
     except Exception as e:
-        print(f"❌ 모델 로드 중 치명적 오류: {e}")
+        st.error(f"❌ 모델 로드 중 오류가 발생했습니다: {e}")
+        print(f"모델 로드 오류: {e}")
         return None
-
-
-# === 기능 함수들 ===
 
 def clean_price(price_str):
     try:
         if not price_str or str(price_str).strip() in ['-', '']: return 0
-        return int(str(price_str).replace(',', ''))
+        return int(float(str(price_str).replace(',', '')))
     except:
         return 0
 
@@ -145,28 +129,38 @@ def get_market_data(target_date):
 
         def normalize(row):
             div = extract_kg_unit(row['unit'])
-            return pd.Series([clean_price(row[c]) for c in ['dpr1', 'dpr3', 'dpr4', 'dpr5', 'dpr6']]) / (
-                [1, 1, 1, div, div] if div > 1 else 1)
+            divisors = [1, 1, 1, div, div] if div > 1 else [1, 1, 1, 1, 1]
+
+            prices = []
+            for i, col in enumerate(['dpr1', 'dpr3', 'dpr4', 'dpr5', 'dpr6']):
+                val = clean_price(row[col])
+                prices.append(int(val / divisors[i]))
+
+            return pd.Series(prices)
 
         merged[['p_now', 'p_week', 'p_2week', 'p_month', 'p_year']] = merged.apply(normalize, axis=1)
         merged = merged[(merged['p_now'] > 0) & (merged['retail_price'] > 0)]
 
-        merged['품목'] = merged['item_name'];
-        merged['품종'] = merged['kind_name'];
+        merged['품목'] = merged['item_name']
+        merged['품종'] = merged['kind_name']
         merged['단위'] = merged['unit']
-        merged['도매가격(매입)'] = merged['p_now'];
+        merged['도매가격(매입)'] = merged['p_now']
         merged['소매가격(시중)'] = merged['retail_price']
-        merged['1달전'] = merged['p_month'];
-        merged['1년전'] = merged['p_year'];
-        merged['2주전'] = merged['p_2week'];
+        merged['1달전'] = merged['p_month']
+        merged['1년전'] = merged['p_year']
+        merged['2주전'] = merged['p_2week']
         merged['1주일전'] = merged['p_week']
         merged['가격차이(마진)'] = merged['소매가격(시중)'] - merged['도매가격(매입)']
-        merged['마진율(%)'] = round((merged['가격차이(마진)'] / merged['도매가격(매입)']) * 100, 1)
+
+        merged['마진율(%)'] = merged.apply(
+            lambda x: int(round((x['가격차이(마진)'] / x['도매가격(매입)']) * 100)) if x['도매가격(매입)'] > 0 else 0, axis=1
+        )
 
         final_df = merged[['품목', '품종', '단위', '도매가격(매입)', '소매가격(시중)', '가격차이(마진)', '마진율(%)', '1달전', '1년전', '2주전', '1주일전']]
         if not final_df.empty: st.toast(f"📅 {target_date} 데이터 로드 성공!", icon="✅")
         return final_df
-    except:
+    except Exception as e:
+        st.error(f"데이터 처리 오류: {e}")
         return pd.DataFrame()
 
 
@@ -183,44 +177,31 @@ def predict_future_price(row):
         slope = model.coef_[0]
 
         if slope > 5:
-            msg = f"🔥 급등 예상"
+            msg = f"급등 예상"
         elif slope > 0:
-            msg = f"📈 완만 상승"
+            msg = f"완만 상승"
         elif slope < -5:
-            msg = f"❄️ 급락 예상"
+            msg = f"급락 예상"
         elif slope < 0:
-            msg = f"📉 완만 하락"
+            msg = f"완만 하락"
         else:
-            msg = "➖ 보합 유지"
+            msg = "보합 유지"
         return msg, int(pred)
     except:
-        return "오류 ⚠️", 0
+        return "오류", 0
 
 
-# === 딥러닝 이미지 생성 함수 ===
 def generate_real_ai_image(item_name, price):
-    """
-    Stable Diffusion을 사용하여 실제 이미지를 생성합니다.
-    """
-    # 1. 모델 로드 (캐시된 모델 사용)
     pipe = load_diffusion_model()
+    if pipe is None: return None, "모델 로드 실패"
 
-    if pipe is None:
-        return None, "모델 로드 실패 (인터넷 연결이나 라이브러리를 확인하세요)"
-
-    # 2. 프롬프트 작성 (영어)
-    # 흰디(Heendy) 캐릭터 느낌을 내기 위해 'white fluffy dog character' 키워드 사용
     prompt = (
-        f"(heendy:1.2) character holding fresh {item_name} vegetable in a mart, "
+        f"(heendy:1.2) character holding fresh {item_name} vegetable in a departmentstore, "
         f"high quality, 3d render style, bright lighting, "
         f"advertising poster, text '{price} Won' written on a price tag"
     )
-
-    # 부정 프롬프트 (이상한 그림 방지)
     negative_prompt = "low quality, bad anatomy, worst quality, text, watermark, ugly, deformed"
 
-    # 3. 이미지 생성 (GPU가 없으면 시간이 좀 걸립니다)
-    # num_inference_steps: 높을수록 고퀄리티지만 느림 (30~50 추천)
     image = pipe(
         prompt=prompt,
         negative_prompt=negative_prompt,
@@ -232,8 +213,35 @@ def generate_real_ai_image(item_name, price):
     return image, prompt
 
 
-# === 화면 구성 ===
+def draw_price_tag(image, price_text):
+    draw = ImageDraw.Draw(image)
+    width, height = image.size
 
+    circle_size = 120
+    x = width - 140
+    y = height - 140
+    draw.ellipse([x, y, x + circle_size, y + circle_size], fill="red", outline="white", width=3)
+
+    text = f"{price_text}원"
+    try:
+        if platform.system() == 'Windows':
+            font = ImageFont.truetype("malgunbd.ttf", 25)
+        else:
+            font = ImageFont.load_default()
+
+        text_w = draw.textlength(text, font=font)
+        text_x = x + (circle_size - text_w) / 2
+        text_y = y + (circle_size / 2) - 15
+
+        draw.text((text_x, text_y), text, font=font, fill="white")
+        draw.text((x + 35, y + 25), "SALE", font=font, fill="yellow")
+    except:
+        draw.text((x + 20, y + 50), text, fill="white")
+
+    return image
+
+
+# === 화면 구성 ===
 with st.sidebar:
     st.title("3주차 미니 프로젝트")
     st.markdown("**현대그린푸드 X 현대식품관**")
@@ -257,9 +265,13 @@ if menu == "1. 가격 분석 대시보드":
             df = get_market_data(search_date)
             if not df.empty:
                 df = df.sort_values(by='마진율(%)', ascending=False)
+
                 st.dataframe(
-                    df.style.format("{:,} 원", subset=['도매가격(매입)', '소매가격(시중)', '1달전', '1년전']).background_gradient(
-                        cmap='Reds', subset=['마진율(%)']), use_container_width=True)
+                    df.style.format("{:,.0f} 원", subset=['도매가격(매입)', '소매가격(시중)', '1달전', '1년전'])
+                    .format("{:.0f} %", subset=['마진율(%)'])
+                    .background_gradient(cmap='Reds', subset=['마진율(%)']),
+                    width=1000
+                )
 
                 st.subheader("Top 5 전략 품목")
                 top5 = df.head(5)
@@ -273,8 +285,8 @@ if menu == "1. 가격 분석 대시보드":
                         col1, col2 = st.columns([1, 2])
                         with col1:
                             st.markdown(f"### **{row['품목']}**")
-                            st.metric("현재 매입가", f"{row['도매가격(매입)']:,}원")
-                            st.info(f"AI 예측: **{msg}**\n(7일 후 약 {pred:,}원)")
+                            st.metric("현재 매입가", f"{int(row['도매가격(매입)']):,}원")
+                            st.info(f"AI 예측: **{msg}**\n(7일 후 약 {int(pred):,}원)")
                         with col2:
                             chart_df = pd.DataFrame({
                                 'Label': ['1년 전', '1달 전', '2주 전', '1주일 전', '오늘', '7일 후(예측)'],
@@ -284,32 +296,32 @@ if menu == "1. 가격 분석 대시보드":
                             chart = alt.Chart(chart_df[chart_df['Price'] > 0]).mark_line(point=True).encode(
                                 x=alt.X('Label', sort=list(chart_df['Label'])),
                                 y=alt.Y('Price', axis=alt.Axis(format=',d', title='가격(원)')),
-                                tooltip=['Label', 'Price']
+                                tooltip=['Label', alt.Tooltip('Price', format=',d')]
                             ).properties(height=300)
                             st.altair_chart(chart, use_container_width=True)
             else:
                 st.error("데이터 없음 (평일 날짜로 변경하세요)")
 
 elif menu == "2. AI 홍보물 생성":
-    st.header("🎨 생성형 AI(Deep Learning) 홍보물 제작")
+    st.header("생성형 AI(Deep Learning) 홍보물 제작")
     st.info("Stable Diffusion 모델을 사용하여 고품질 이미지를 생성합니다. (GPU 권장)")
 
     col1, col2 = st.columns(2)
     with col1:
         input_item = st.text_input("품목 이름", value="배추")
         input_price = st.text_input("판매 가격 (포스터 표시용)", value="3,000")
-        generate_btn = st.button("✨ AI 이미지 생성하기")
+        generate_btn = st.button("AI 이미지 생성하기")
 
     with col2:
         if generate_btn:
-            with st.spinner("🎨 딥러닝 모델이 그림을 그리고 있습니다... (약 1~2분 소요)"):
-                # 진짜 AI 함수 호출
+            with st.spinner("딥러닝 모델이 그림을 그리고 있습니다... (약 1~2분 소요)"):
                 img, prompt = generate_real_ai_image(input_item, input_price)
 
                 if img:
-                    st.image(img, caption=f"AI가 생성한 {input_item} 홍보 포스터", use_container_width=True)
-                    st.success("생성 완료! 이미지를 우클릭하여 저장하세요.")
+                    final_img = draw_price_tag(img, input_price)
+                    st.image(final_img, caption=f"AI가 생성한 {input_item} 홍보 포스터", use_container_width=True)
+                    st.success("생성 완료 이미지를 우클릭하여 저장하세요.")
                     with st.expander("사용된 프롬프트(Prompt) 보기"):
                         st.write(prompt)
                 else:
-                    st.error(prompt)  # 에러 메시지 출력
+                    st.error(prompt)
